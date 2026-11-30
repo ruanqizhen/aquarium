@@ -4866,7 +4866,6 @@ window.ENV_TEXTURES={
 window.addEventListener('error', function(e){ var f=document.getElementById('fallback'); if(f && !window.__tankStarted){ f.classList.add('show'); f.querySelector('p').textContent='渲染时遇到问题：'+(e.message||'未知错误')+'。请刷新页面重试。'; } });
 function startTank(){
   if(!window.THREE){ document.getElementById('fallback').classList.add('show'); return; }
-  window.__tankStarted=true;
 
   /* ---------- basics ---------- */
   var canvas = document.getElementById('scene');
@@ -5238,7 +5237,7 @@ function startTank(){
     return geo;
   }
 
-  function shapeFin(shape, mat, uvMode, bodyZ0){
+  function shapeFin(shape, mat, uvMode, bodyZ0, uvRect){
     var geo=new THREE.ShapeGeometry(shape, 12);
     geo.computeBoundingBox();
     var bb=geo.boundingBox, sx=(bb.max.x-bb.min.x)||1, sy=(bb.max.y-bb.min.y)||1;
@@ -5248,7 +5247,8 @@ function startTank(){
     for(var i=0;i<posA.count;i++){
       var x=posA.getX(i), y=posA.getY(i), u, v=(y-bb.min.y)/sy;
       if(uvMode==='height') u=v, v=(x-bb.min.x)/sx;        // dorsal/anal: gradient runs base→tip (up)
-      else if(uvMode==='tail') u=(bb.max.x-x)/sx;          // tail: gradient runs base→trailing edge
+      else if(uvMode==='tail'){ u=(bb.max.x-x)/sx;         // tail: base→trailing edge…
+        if(uvRect){ u=uvRect[0]+u*(uvRect[2]-uvRect[0]); v=uvRect[1]+v*(uvRect[3]-uvRect[1]); } } // …within the fin's own rect in its texture
       else u=(x-bb.min.x)/sx;                              // pectoral: base→tip outward
       uvA.setXY(i,u,v);
       if(bw){ var bz=bodyZ0+x; bw.push(bendWeight(bz)); bp.push(bendPhase(bz)); }
@@ -5267,11 +5267,88 @@ function startTank(){
     s.closePath();
     return s;
   }
-  var TAILS={
-    rounded:function(){ var s=new THREE.Shape(); s.moveTo(0,0.07); s.quadraticCurveTo(-0.30,0.30,-0.40,0.06); s.quadraticCurveTo(-0.43,0,-0.40,-0.06); s.quadraticCurveTo(-0.30,-0.30,0,-0.07); s.closePath(); return s; },
-    crescent:function(){ var s=new THREE.Shape(); s.moveTo(0,0.06); s.quadraticCurveTo(-0.26,0.20,-0.44,0.40); s.quadraticCurveTo(-0.33,0.10,-0.28,0); s.quadraticCurveTo(-0.33,-0.10,-0.44,-0.40); s.quadraticCurveTo(-0.26,-0.20,0,-0.06); s.closePath(); return s; },
-    forked:function(){ var s=new THREE.Shape(); s.moveTo(0,0.05); s.quadraticCurveTo(-0.24,0.22,-0.48,0.37); s.quadraticCurveTo(-0.30,0.08,-0.24,0); s.quadraticCurveTo(-0.30,-0.08,-0.48,-0.37); s.quadraticCurveTo(-0.24,-0.22,0,-0.05); s.closePath(); return s; },
-    fan:function(){ var s=new THREE.Shape(); s.moveTo(0,0.06); s.quadraticCurveTo(-0.34,0.36,-0.54,0.31); s.quadraticCurveTo(-0.62,0.14,-0.62,0); s.quadraticCurveTo(-0.62,-0.14,-0.54,-0.31); s.quadraticCurveTo(-0.34,-0.36,0,-0.06); s.closePath(); return s; }
+  // Caudal fins are modelled per species, not one strip for all: each entry
+  // in TAIL_SPECS gives the outline family (lunate trigger, veil betta,
+  // delta-fan guppy, flat tang…), the fin's own length L and total span S,
+  // and the uv rect of the real fin inside its tail texture — base column at
+  // the peduncle neck, trailing edge at the texture's right edge, the fin's
+  // own top/bottom rows — so the photograph lands on the geometry base→tip
+  // at the fin's natural proportions instead of the whole body-rear strip
+  // (peduncle + dorsal/anal ends) being squashed across the fin.
+  // (scalare's own tail cut was a sliver; its fin is read from its body skin,
+  // where the lyre tail is complete — see src.)
+  function tailShape(type, L, hs){
+    var s=new THREE.Shape(), b=Math.max(0.04, hs*0.22); // half-height where the fin leaves the peduncle
+    s.moveTo(0, b);
+    if(type==='crescent'){          // lunate: swept pointed lobes, concave trailing edge
+      s.quadraticCurveTo(-L*0.45, hs*0.52, -L, hs);
+      s.quadraticCurveTo(-L*0.60, hs*0.16, -L*0.54, 0);
+      s.quadraticCurveTo(-L*0.60, -hs*0.16, -L, -hs);
+      s.quadraticCurveTo(-L*0.45, -hs*0.52, 0, -b);
+    } else if(type==='forked'){     // two pointed lobes, V notch (chromis, tetra)
+      s.quadraticCurveTo(-L*0.42, hs*0.58, -L, hs*0.94);
+      s.quadraticCurveTo(-L*0.62, hs*0.30, -L*0.55, 0);
+      s.quadraticCurveTo(-L*0.62, -hs*0.30, -L, -hs*0.94);
+      s.quadraticCurveTo(-L*0.42, -hs*0.58, 0, -b);
+    } else if(type==='lyre'){       // forked with streamered lobes, shallow notch (angelfish)
+      s.quadraticCurveTo(-L*0.45, hs*0.60, -L, hs*0.88);
+      s.quadraticCurveTo(-L*0.70, hs*0.24, -L*0.64, 0);
+      s.quadraticCurveTo(-L*0.70, -hs*0.24, -L, -hs*0.88);
+      s.quadraticCurveTo(-L*0.45, -hs*0.60, 0, -b);
+    } else if(type==='truncate'){   // flat trailing edge (tangs)
+      s.quadraticCurveTo(-L*0.55, hs*0.94, -L*0.94, hs*0.90);
+      s.quadraticCurveTo(-L*1.01, hs*0.45, -L*1.01, 0);
+      s.quadraticCurveTo(-L*1.01, -hs*0.45, -L*0.94, -hs*0.90);
+      s.quadraticCurveTo(-L*0.55, -hs*0.94, 0, -b);
+    } else if(type==='fan'){        // delta fan (guppy): broad triangle, soft trailing edge
+      s.quadraticCurveTo(-L*0.45, hs*0.72, -L*0.96, hs*0.96);
+      s.quadraticCurveTo(-L*1.05, hs*0.40, -L*1.05, 0);
+      s.quadraticCurveTo(-L*1.05, -hs*0.40, -L*0.96, -hs*0.96);
+      s.quadraticCurveTo(-L*0.45, -hs*0.72, 0, -b);
+    } else if(type==='veil'){       // betta: long flowing veil, deep at the base, drooping arc
+      s.quadraticCurveTo(-L*0.30, hs*1.02, -L*0.78, hs*0.74);
+      s.quadraticCurveTo(-L*1.03, hs*0.30, -L*0.98, -hs*0.30);
+      s.quadraticCurveTo(-L*0.72, -hs*0.96, -L*0.30, -hs*0.82);
+      s.quadraticCurveTo(-L*0.08, -hs*0.55, 0, -b);
+    } else {                        // rounded paddle (clowns, angels, discus…)
+      s.quadraticCurveTo(-L*0.50, hs*1.0, -L*0.92, hs*0.62);
+      s.quadraticCurveTo(-L*1.04, hs*0.28, -L*1.04, 0);
+      s.quadraticCurveTo(-L*1.04, -hs*0.28, -L*0.92, -hs*0.62);
+      s.quadraticCurveTo(-L*0.50, -hs*1.0, 0, -b);
+    }
+    s.closePath();
+    return s;
+  }
+  var TAIL_SPECS={
+    clown:{t:'rounded', L:0.4, S:0.35, uv:[0.461, 0.314, 1.0, 0.783]},
+    redclown:{t:'rounded', L:0.38, S:0.3, uv:[0.18, 0.236, 0.994, 0.684]},
+    yellowclown:{t:'rounded', L:0.38, S:0.26, uv:[0.236, 0.322, 0.984, 0.643]},
+    orangeclown:{t:'rounded', L:0.4, S:0.34, uv:[0.375, 0.098, 1.0, 0.635]},
+    orangestripe:{t:'lyre', L:0.4, S:0.28, uv:[0.199, 0.248, 0.988, 0.721]},
+    bluetang:{t:'truncate', L:0.38, S:0.28, uv:[0.428, 0.287, 0.986, 0.691]},
+    yellowtang:{t:'truncate', L:0.4, S:0.27, uv:[0.322, 0.234, 0.988, 0.676]},
+    purpletang:{t:'truncate', L:0.4, S:0.25, uv:[0.471, 0.295, 1.0, 0.627]},
+    emperor:{t:'rounded', L:0.34, S:0.42, uv:[0.674, 0.352, 1.0, 0.75]},
+    flame:{t:'rounded', L:0.36, S:0.3, uv:[0.518, 0.236, 1.0, 0.629]},
+    blueangel:{t:'rounded', L:0.32, S:0.39, uv:[0.625, 0.4, 0.984, 0.84]},
+    orangeangel:{t:'rounded', L:0.34, S:0.38, uv:[0.613, 0.387, 0.986, 0.805]},
+    yellowangel:{t:'rounded', L:0.36, S:0.32, uv:[0.586, 0.324, 1.0, 0.688]},
+    butterfly:{t:'rounded', L:0.26, S:0.36, uv:[0.684, 0.264, 0.984, 0.699]},
+    copperband:{t:'rounded', L:0.32, S:0.31, uv:[0.586, 0.326, 0.98, 0.715]},
+    spotfin:{t:'rounded', L:0.36, S:0.33, uv:[0.484, 0.223, 1.0, 0.691]},
+    chromis:{t:'forked', L:0.44, S:0.26, uv:[0.18, 0.246, 1.0, 0.721]},
+    firefish:{t:'rounded', L:0.3, S:0.25, uv:[0.596, 0.0, 1.0, 0.336]},
+    betta:{t:'veil', L:0.52, S:0.36, uv:[0.078, 0.246, 1.0, 0.873]},
+    betta2:{t:'veil', L:0.52, S:0.37, uv:[0.059, 0.217, 1.0, 0.883]},
+    discus:{t:'rounded', L:0.28, S:0.24, uv:[0.645, 0.338, 0.988, 0.635]},
+    goldiscus:{t:'rounded', L:0.28, S:0.24, uv:[0.625, 0.266, 0.986, 0.568]},
+    reddiscus:{t:'rounded', L:0.28, S:0.25, uv:[0.586, 0.338, 0.982, 0.697]},
+    guppy:{t:'fan', L:0.44, S:0.41, uv:[0.207, 0.043, 1.0, 0.785]},
+    tetra:{t:'forked', L:0.36, S:0.3, uv:[0.527, 0.285, 0.984, 0.707]},
+    trigger:{t:'crescent', L:0.42, S:0.32, uv:[0.279, 0.197, 1.0, 0.754]},
+    gourami:{t:'rounded', L:0.36, S:0.31, uv:[0.557, 0.439, 1.0, 0.826]},
+    scalare:{t:'lyre', L:0.42, S:0.25, uv:[0.684, 0.297, 0.967, 0.639], src:'scalare'},
+    blueyellow:{t:'lyre', L:0.34, S:0.32, uv:[0.18, 0.326, 0.93, 0.65]}
   };
 
   var SPECIES=[
@@ -5289,16 +5366,16 @@ function startTank(){
      anal:[[[0.30,-0.48],[0.05,-0.52],[-0.20,-0.51],[-0.42,-0.42],[-0.56,-0.28]]]},
     {name:'皇帝神仙', paint:'emperor', profile:'angel', size:1.18, speed:0.72, tail:'rounded',
      finBase:'#2a4a8f', finTip:'#ffd94d', tailBase:'#e8b91c', tailTip:'#ffd94d',
-     dorsal:[[[0.42,0.56],[0.15,0.63],[-0.15,0.61],[-0.38,0.49],[-0.52,0.33]]],
-     anal:[[[0.15,-0.55],[-0.12,-0.62],[-0.36,-0.52],[-0.50,-0.34]]]},
+     dorsal:[[[0.42,0.58],[0.15,0.66],[-0.15,0.64],[-0.40,0.52],[-0.56,0.34]]],
+     anal:[[[0.15,-0.57],[-0.12,-0.65],[-0.38,-0.54],[-0.54,-0.35]]]},
     {name:'蝴蝶鱼', paint:'butterfly', profile:'butterfly', size:0.92, speed:0.85, tail:'rounded',
      finBase:'#e8b91c', finTip:'#f7d94f', tailBase:'#f2c230', tailTip:'#fbe98a',
      dorsal:[[[0.45,0.56],[0.15,0.61],[-0.15,0.58],[-0.38,0.45],[-0.52,0.30]]],
      anal:[[[0.20,-0.52],[-0.08,-0.57],[-0.34,-0.46],[-0.50,-0.30]]]},
     {name:'火焰神仙', paint:'flame', profile:'angel', size:0.82, speed:1.0, tail:'rounded',
      finBase:'#d63c14', finTip:'#7a4fd0', tailBase:'#d63c14', tailTip:'#7a4fd0',
-     dorsal:[[[0.42,0.53],[0.12,0.59],[-0.18,0.56],[-0.40,0.43],[-0.52,0.30]]],
-     anal:[[[0.12,-0.53],[-0.16,-0.57],[-0.38,-0.44],[-0.50,-0.30]]]},
+     dorsal:[[[0.42,0.50],[0.12,0.55],[-0.18,0.52],[-0.40,0.40],[-0.50,0.28]]],
+     anal:[[[0.12,-0.50],[-0.16,-0.53],[-0.38,-0.41],[-0.48,-0.28]]]},
     {name:'蓝绿光鳃', paint:'chromis', profile:'chromis', size:0.62, speed:1.5, tail:'forked',
      finBase:'#2bbfae', finTip:'#a9f2df', tailBase:'#5fd8c6', tailTip:'#d8f7e8',
      dorsal:[[[0.50,0.30],[0.20,0.335],[-0.10,0.315],[-0.38,0.27],[-0.55,0.19]]],
@@ -5374,7 +5451,7 @@ function startTank(){
      anal:[[[0.02,-0.40],[-0.22,-0.42],[-0.42,-0.32]]]},
     {name:'小丑炮弹', paint:'trigger', profile:'trigger', size:0.95, speed:0.9, tail:'crescent',
      finBase:'#3a7a8c', finTip:'#a8d8de', tailBase:'#4a8a7a', tailTip:'#c4e6d4',
-     dorsal:[[[0.30,0.48],[0.10,0.52],[-0.15,0.46],[-0.35,0.34]]],
+     dorsal:[[[0.44,0.46],[0.36,0.58],[0.27,0.45]], [[0.08,0.47],[-0.14,0.49],[-0.33,0.38]]],
      anal:[[[-0.05,-0.46],[-0.25,-0.48],[-0.42,-0.36]]]},
     {name:'红鳍橙斑鱼', paint:'spotfin', profile:'butterfly', size:0.9, speed:0.9, tail:'rounded',
      finBase:'#e85d14', finTip:'#f28a3c', tailBase:'#e85d14', tailTip:'#f2762a',
@@ -5393,9 +5470,29 @@ function startTank(){
      dorsal:[[[0.45,0.44],[0.10,0.50],[-0.25,0.47],[-0.50,0.36],[-0.60,0.24]]],
      anal:[[[0.30,-0.43],[0.0,-0.50],[-0.30,-0.47],[-0.52,-0.34],[-0.62,-0.20]]]}
   ];
+  // per-species body tweaks: species sharing a silhouette family still differ
+  // in plumpness (width) and depth (height) — maroon clowns are stocky, tangs
+  // are blades, triggerfish are thick through the shoulders, angelfish are
+  // thin discs — so each gets its own cross-section scaling of the family loft
+  var BODY_TWEAK={ // paint: [plump, deep]
+    redclown:[1.12,1.04], yellowclown:[0.97,1.0], orangestripe:[0.95,1.0],
+    bluetang:[0.95,1.0], yellowtang:[0.93,1.0], purpletang:[0.97,1.02],
+    emperor:[1.05,1.03], flame:[1.0,0.97], blueangel:[0.97,1.0], yellowangel:[1.02,1.01],
+    butterfly:[0.92,1.0], copperband:[0.90,0.98], spotfin:[0.95,1.03],
+    firefish:[0.92,0.95], betta:[1.05,1.0], betta2:[1.05,1.0],
+    scalare:[0.88,1.0], blueyellow:[0.90,1.0],
+    discus:[0.95,1.0], goldiscus:[0.95,1.0], reddiscus:[0.97,1.0],
+    tetra:[1.0,1.06], trigger:[1.10,1.0], gourami:[1.06,1.02]
+  };
+  // pectoral-fin size per species: broad fans on bettas and angelfish,
+  // small paddles on tetras, chromis and firefish
+  var PEC_K={betta:1.25, betta2:1.25, scalare:1.15, blueyellow:1.15,
+    discus:1.1, goldiscus:1.1, reddiscus:1.1, tetra:0.8, chromis:0.8, guppy:0.85, firefish:0.85};
   SPECIES.forEach(function(s){
-    s.sample=profSampler(PROFILES[s.profile]);
-    s.geo=buildBodyGeometry(PROFILES[s.profile]);
+    var pts=PROFILES[s.profile], tw=BODY_TWEAK[s.paint];
+    if(tw) pts=pts.map(function(p){ return [p[0], p[1]*tw[0], p[2]*tw[1]]; });
+    s.sample=profSampler(pts);
+    s.geo=buildBodyGeometry(pts);
   });
 
   /* re-created skins: body, dorsal-fin and tail textures are texture maps
@@ -5410,11 +5507,99 @@ function startTank(){
   var texLoader=new THREE.TextureLoader();
   var pendingTex=0;
   function texDone(){ pendingTex--; if(pendingTex<=0) setFishCount(32); }
+  // The lofted body wraps the side photograph around its whole cross-section
+  // (v = 0.5+0.5·cos around each ring), but in the photograph the fish only
+  // occupies a band of each column — narrow and off-centre at the snout,
+  // fin-to-fin amidships, splitting into separate fin lobes at the tail.
+  // With a plain 0..1 v the alphaTest carve followed the photograph's band,
+  // not the model: most of every ring sampled clear water in the skin and
+  // was discarded, leaving two separated side sheets — worst seen head-on,
+  // where the snout's narrow, low band left only a left and a right sliver.
+  // So once a skin arrives, measure the opaque band of every column
+  // (largest contiguous run, so detached fin tips and tail lobes don't
+  // stretch the band across clear water) and remap each ring's v to span
+  // exactly that band: the whole photograph column wraps the whole ring —
+  // top of the ring to the top of the silhouette, belly to belly — and the
+  // body becomes a closed, fully skinned solid from every angle. No extra
+  // angle textures are needed: the front and top views are the photo's own
+  // edge columns wrapped continuously around the head and back, not holes.
+  function alignBodyUV(sp, img){
+    try{
+      if(!img || !img.naturalWidth || !sp.geo) return;
+      var W=img.naturalWidth, H=img.naturalHeight;
+      var cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+      var cx=cv.getContext('2d', {willReadFrequently:true});
+      cx.drawImage(img, 0, 0);
+      var data=cx.getImageData(0, 0, W, H).data;
+      var TH=115; // the body material's alphaTest 0.45, in byte terms
+      var colBot=new Float32Array(W), colTop=new Float32Array(W), colOk=new Uint8Array(W);
+      // longest run wins; a near-tie goes to the run nearer the picture's
+      // middle, where the body axis runs — a tail lobe the same height as
+      // the peduncle must not steal the band
+      function consider(rs, re, best){
+        var len=re-rs, blen=best[1]-best[0];
+        if(best[0]<0 || len>blen+2 ||
+           (len>=blen-2 && Math.abs((rs+re)/2-H/2)<Math.abs((best[0]+best[1])/2-H/2))){ best[0]=rs; best[1]=re; }
+      }
+      for(var x=0;x<W;x++){
+        var best=[-1,-1], s=-1;
+        for(var y=0;y<H;y++){
+          if(data[(y*W+x)*4+3]>TH){ if(s<0) s=y; }
+          else if(s>=0){ consider(s, y-1, best); s=-1; }
+        }
+        if(s>=0) consider(s, H-1, best);
+        if(best[0]>=0){ colOk[x]=1; colTop[x]=1-best[0]/H; colBot[x]=1-(best[1]+1)/H; }
+      }
+      var RINGS=56, bot=[], top=[], i, j;
+      for(i=0;i<=RINGS;i++){
+        var xc=Math.round((i/RINGS)*(W-1)), bs=[], ts=[];
+        for(var k=Math.max(0,xc-3);k<=Math.min(W-1,xc+3);k++) if(colOk[k]){ bs.push(colBot[k]); ts.push(colTop[k]); }
+        if(bs.length){ bs.sort(function(a,b){return a-b;}); ts.sort(function(a,b){return a-b;});
+          bot.push(bs[bs.length>>1]); top.push(ts[ts.length>>1]); }
+        else { bot.push(NaN); top.push(NaN); }
+      }
+      // rings over empty columns (the photo's margins) interpolate their neighbours
+      function fill(arr){
+        var first=-1, last=-1;
+        for(i=0;i<arr.length;i++) if(!isNaN(arr[i])){ if(first<0) first=i; last=i; }
+        if(first<0) return null;
+        for(i=0;i<first;i++) arr[i]=arr[first];
+        for(i=last+1;i<arr.length;i++) arr[i]=arr[last];
+        var a=first;
+        for(i=first+1;i<=last;i++) if(!isNaN(arr[i])){ for(j=a+1;j<i;j++) arr[j]=arr[a]+(arr[i]-arr[a])*(j-a)/(i-a); a=i; }
+        return arr;
+      }
+      if(!fill(bot) || !fill(top)) return;
+      for(var p=0;p<2;p++){ // gentle smoothing so the wrap never kinks between rings
+        var b2=bot.slice(), t2=top.slice();
+        for(i=0;i<=RINGS;i++){
+          var i0=Math.max(0,i-1), i1=Math.min(RINGS,i+1);
+          bot[i]=0.25*b2[i0]+0.5*b2[i]+0.25*b2[i1];
+          top[i]=0.25*t2[i0]+0.5*t2[i]+0.25*t2[i1];
+        }
+      }
+      for(i=0;i<=RINGS;i++){
+        var h=top[i]-bot[i], c=(top[i]+bot[i])/2;
+        if(h<0.04) h=0.04;
+        bot[i]=Math.min(1, Math.max(0, c-h/2)); top[i]=Math.min(1, Math.max(0, c+h/2));
+        var ins=0.012+0.08*(top[i]-bot[i]); // stay safely inside the keyed edge
+        bot[i]+=ins; top[i]-=ins;
+      }
+      var uv=sp.geo.attributes.uv; // shared with every fish of this species
+      for(var vtx=0;vtx<uv.count;vtx++){
+        var ri=Math.round(uv.getX(vtx)*RINGS), t=uv.getY(vtx);
+        uv.setY(vtx, bot[ri]+t*(top[ri]-bot[ri]));
+      }
+      uv.needsUpdate=true;
+    }catch(e){ /* alignment is best-effort: unaligned UVs still render as before */ }
+  }
   function loadPhoto(sp, prop, url, fallbackColor){
     pendingTex++;
     texLoader.load(url, function(t){
       if(THREE.SRGBColorSpace) t.colorSpace=THREE.SRGBColorSpace;
-      t.anisotropy=maxAniso; sp[prop]=t; texDone();
+      t.anisotropy=maxAniso; sp[prop]=t;
+      if(prop==='tex') alignBodyUV(sp, t.image);
+      texDone();
     }, undefined, function(){
       var c=document.createElement('canvas'); c.width=c.height=4; var g=c.getContext('2d');
       g.fillStyle=fallbackColor; g.fillRect(0,0,4,4);
@@ -5426,7 +5611,7 @@ function startTank(){
     s.tex=blankTex; s.finTex=blankTex; s.tailTex=blankTex;
     loadPhoto(s, 'tex', window.FISH_TEXTURES[s.paint], s.finBase);
     loadPhoto(s, 'finTex', window.FISH_TEXTURES[s.paint+'-fin'], s.finBase);
-    loadPhoto(s, 'tailTex', window.FISH_TEXTURES[s.paint+'-tail'], s.tailBase);
+    loadPhoto(s, 'tailTex', window.FISH_TEXTURES[(TAIL_SPECS[s.paint]||{}).src || (s.paint+'-tail')], s.tailBase);
   });
 
   var spawnCell=0; // stratified-spawn counter, see createFish
@@ -5442,10 +5627,11 @@ function startTank(){
     bgeo.setAttribute('uv', sp.geo.attributes.uv);
     bgeo.setIndex(sp.geo.index);
     bendParts.push({geo:bgeo, base:sp.geo.userData.base, w:sp.geo.userData.w, ph:sp.geo.userData.ph, axis:'x', norm:true});
-    // alphaTest clips the lofted body to the silhouette actually drawn in the
-    // skin (the skins carry a keyed alpha channel): without it the slightly
-    // larger generic profile shows the skin's background as a pale rim.
-    // DoubleSide so the clipped rim never shows a see-through slit.
+    // The body's UVs are aligned to the silhouette actually drawn in the
+    // skin, ring by ring (see alignBodyUV): the loft only ever samples the
+    // fish itself, never the keyed background, so no pale rim and no
+    // carved-away gaps. alphaTest stays on as an edge guard, and DoubleSide
+    // so a grazing rim never shows a see-through slit.
     var mat=new THREE.MeshStandardMaterial({map:sp.tex, bumpMap:sp.tex, bumpScale:0.05, roughness:0.42, metalness:0.05, emissive:0xffffff, emissiveMap:sp.tex, emissiveIntensity:0.16, alphaTest:0.45, side:THREE.DoubleSide});
     var body=new THREE.Mesh(bgeo, mat);
     body.castShadow=true; bodyG.add(body);
@@ -5459,9 +5645,12 @@ function startTank(){
     sp.dorsal.forEach(function(pts){ addBendFin(shapeFin(finOutline(pts, rootTop), finMat, 'height', 0)); });
     sp.anal.forEach(function(pts){ addBendFin(shapeFin(finOutline(pts, rootBot), finMat, 'height', 0)); });
 
-    // tail on a phase-lagged pivot at the peduncle; its own vertices keep flexing with the wave
+    // tail on a phase-lagged pivot at the peduncle; its own vertices keep flexing with the wave.
+    // Outline, length and span are the species' own (TAIL_SPECS), and the uv
+    // rect maps only the real fin out of the tail texture onto it.
     var tailPivot=new THREE.Group(); tailPivot.position.set(0,0,-0.72); bodyG.add(tailPivot);
-    var tailMesh=shapeFin(TAILS[sp.tail](), tailMat, 'tail', -0.72);
+    var tspec=TAIL_SPECS[sp.paint]||{t:'rounded', L:0.38, S:0.3, uv:null}; // fallback: one missing spec must never blank the whole tank
+    var tailMesh=shapeFin(tailShape(tspec.t, tspec.L, tspec.S/2), tailMat, 'tail', -0.72, tspec.uv);
     tailPivot.add(tailMesh);
     (function(){ var u=tailMesh.geometry.userData; if(u.w) bendParts.push({geo:tailMesh.geometry, base:u.base, w:u.w, ph:u.ph, axis:'z', norm:false}); })();
 
@@ -5472,8 +5661,9 @@ function startTank(){
       pivot.rotation.y = side>0 ? 0.6 : Math.PI-0.6;
       pivot.userData.baseY=pivot.rotation.y;
       bodyG.add(pivot);
+      var pk=PEC_K[sp.paint]||1;
       var s=new THREE.Shape();
-      s.moveTo(0,0.03); s.quadraticCurveTo(0.30,0.14,0.44,-0.03); s.quadraticCurveTo(0.30,-0.20,0.02,-0.15); s.closePath();
+      s.moveTo(0,0.03*pk); s.quadraticCurveTo(0.30*pk,0.14*pk,0.44*pk,-0.03*pk); s.quadraticCurveTo(0.30*pk,-0.20*pk,0.02*pk,-0.15*pk); s.closePath();
       var f=shapeFin(s, finMat, 'out'); f.rotation.y=0; f.rotation.x=0.15; pivot.add(f);
       return pivot;
     }
@@ -5748,6 +5938,7 @@ function startTank(){
 
     renderer.render(scene, camera);
   }
+  window.__tankStarted=true; // set only once the tank really runs: an init error before this point surfaces the fallback notice instead of a silent empty tank
   animate();
 }
 // boot after first paint so page load stays fast; the tank fades in a beat later
