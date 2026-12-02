@@ -4870,12 +4870,12 @@ function startTank(){
   /* ---------- basics ---------- */
   var canvas = document.getElementById('scene');
   var renderer = new THREE.WebGLRenderer({canvas:canvas, antialias:true});
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 1.5));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 1.75));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   if('outputColorSpace' in renderer && THREE.SRGBColorSpace) renderer.outputColorSpace = THREE.SRGBColorSpace;
-  if(THREE.ACESFilmicToneMapping) { renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.08; }
+  if(THREE.ACESFilmicToneMapping) { renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12; }
   var maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1);
 
   /* ---------- real-photo environment textures ----------
@@ -4918,7 +4918,18 @@ function startTank(){
 
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0a4a73);
-  scene.fog = new THREE.FogExp2(0x0a4a73, 0.023);
+  scene.fog = new THREE.FogExp2(0x0a4a73, 0.020);
+  // soft studio reflections baked into every standard/physical material:
+  // wet sheen on fish skin, glints on bubbles and eyes, life on rock and
+  // coral — kept faint so the photographic textures stay in charge
+  try{
+    if(THREE.PMREMGenerator && THREE.RoomEnvironment){
+      var pmrem=new THREE.PMREMGenerator(renderer);
+      scene.environment=pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+      if('environmentIntensity' in scene) scene.environmentIntensity=0.32;
+      pmrem.dispose();
+    }
+  }catch(e){ /* reflections are a garnish: the tank runs fine without them */ }
 
   var camera = new THREE.PerspectiveCamera(59, window.innerWidth/window.innerHeight, 0.1, 120);
   function fitCamera(){ var a=window.innerWidth/Math.max(window.innerHeight,1); camera.aspect=a; camera.fov=a<1?84:59; camera.updateProjectionMatrix(); }
@@ -4929,13 +4940,18 @@ function startTank(){
   var ambient = new THREE.AmbientLight(0x9fd8ff, 0.35); scene.add(ambient);
   var sun = new THREE.DirectionalLight(0xfff2cf, 1.1);
   sun.position.set(6, 12, 7); sun.castShadow = true;
-  sun.shadow.mapSize.set(1024,1024);
+  sun.shadow.mapSize.set(2048,2048);
+  sun.shadow.bias=-0.0004; sun.shadow.normalBias=0.03;
   sun.shadow.camera.left=-23; sun.shadow.camera.right=23; sun.shadow.camera.top=14; sun.shadow.camera.bottom=-6;
   scene.add(sun);
   var fill = new THREE.PointLight(0x3ec6ff, 60, 60, 1.6); fill.position.set(-8,4,6); scene.add(fill);
   var warm = new THREE.PointLight(0xffb36b, 0.0, 26, 1.6); warm.position.set(7,1.2,-2); scene.add(warm); // night lamp
 
-  var TANK = {x:18.5, yMin:0.45, yMax:7.85, zMin:-6, zMax:6};
+  // swim volume deliberately reaches past the visible frame on every side —
+  // fish range wider, higher, lower and deeper than the camera shows, and
+  // may drift out of view before wandering back (backdrop sits at z=-9.5,
+  // sand and surface span the full 120-wide scene, so nothing clips early)
+  var TANK = {x:27, yMin:0.3, yMax:9.0, zMin:-8.5, zMax:8.5};
 
   function rand(a,b){ return a + Math.random()*(b-a); }
   function pick(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
@@ -4964,19 +4980,33 @@ function startTank(){
   });
 
   function drawCaustics(g,w,h){
+    // a finer, two-pass web: broad soft cells first, then bright thin cores
+    // wandering inside them — closer to real sunlight refracted through a
+    // rippled surface than a handful of chalk strokes
     g.clearRect(0,0,w,h);
-    try{ g.filter='blur(1px)'; }catch(e){}
-    for(var i=0;i<80;i++){
-      g.strokeStyle='rgba(255,255,235,'+(0.05+Math.random()*0.08)+')'; g.lineWidth=rand(1,2.4);
+    try{ g.filter='blur(2px)'; }catch(e){}
+    for(var i=0;i<150;i++){
+      g.strokeStyle='rgba(255,255,235,'+(0.03+Math.random()*0.05)+')'; g.lineWidth=rand(2.5,5.5);
       var x=Math.random()*w, y=Math.random()*h; g.beginPath(); g.moveTo(x,y);
-      for(var s=0;s<3;s++){ var nx=x+rand(-34,34), ny=y+rand(-20,20); g.quadraticCurveTo(x+rand(-14,14), y+rand(-10,10), nx, ny); x=nx; y=ny; }
+      for(var s=0;s<4;s++){ var nx=x+rand(-52,52), ny=y+rand(-30,30); g.quadraticCurveTo(x+rand(-20,20), y+rand(-14,14), nx, ny); x=nx; y=ny; }
       g.stroke();
+    }
+    try{ g.filter='blur(0.6px)'; }catch(e){}
+    for(var j=0;j<170;j++){
+      g.strokeStyle='rgba(255,255,240,'+(0.05+Math.random()*0.09)+')'; g.lineWidth=rand(0.7,1.8);
+      var x2=Math.random()*w, y2=Math.random()*h; g.beginPath(); g.moveTo(x2,y2);
+      for(var s2=0;s2<3;s2++){ var nx2=x2+rand(-40,40), ny2=y2+rand(-24,24); g.quadraticCurveTo(x2+rand(-16,16), y2+rand(-11,11), nx2, ny2); x2=nx2; y2=ny2; }
+      g.stroke();
+    }
+    for(var m=0;m<260;m++){ // sparkle nodes where strands cross
+      g.fillStyle='rgba(255,255,245,'+(Math.random()*0.10)+')';
+      g.beginPath(); g.arc(Math.random()*w, Math.random()*h, rand(0.6,1.7), 0, 6.283); g.fill();
     }
     try{ g.filter='none'; }catch(e){}
   }
-  var causticTex = canvasTex(256,256,drawCaustics);
+  var causticTex = canvasTex(512,512,drawCaustics);
   causticTex.wrapS=causticTex.wrapT=THREE.RepeatWrapping; causticTex.repeat.set(6,3);
-  var causticTex2 = canvasTex(256,256,drawCaustics);
+  var causticTex2 = canvasTex(512,512,drawCaustics);
   causticTex2.wrapS=causticTex2.wrapT=THREE.RepeatWrapping; causticTex2.repeat.set(4,2);
 
   var rayTex = canvasTex(128,512,function(g,w,h){
@@ -5013,7 +5043,7 @@ function startTank(){
 
   // water surface (animated vertices)
   var surfGeo = new THREE.PlaneGeometry(120,60,36,14);
-  var surface = new THREE.Mesh(surfGeo, new THREE.MeshPhongMaterial({color:0x9fe8ff, transparent:true, opacity:0.32, shininess:120, side:THREE.DoubleSide}));
+  var surface = new THREE.Mesh(surfGeo, new THREE.MeshStandardMaterial({color:0x9fe8ff, transparent:true, opacity:0.30, roughness:0.12, metalness:0.0, envMapIntensity:0.9, side:THREE.DoubleSide}));
   surface.rotation.x=-Math.PI/2; surface.position.y=8.1; scene.add(surface);
   var surfBase = surfGeo.attributes.position.array.slice();
 
@@ -5022,7 +5052,7 @@ function startTank(){
   for(var ri=0; ri<7; ri++){
     var ray=new THREE.Mesh(new THREE.PlaneGeometry(rand(1.6,3.4),17),
       new THREE.MeshBasicMaterial({map:rayTex, transparent:true, opacity:rand(0.06,0.12), blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide}));
-    ray.position.set(rand(-17,17), 4.2, rand(-5,-0.5)); ray.rotation.z=0.32; scene.add(ray); rays.push(ray);
+    ray.position.set(rand(-17,17), 4.2, rand(-5,-0.5)); ray.rotation.z=0.32; ray.userData.o=ray.material.opacity; scene.add(ray); rays.push(ray);
   }
 
   // rocks — displaced geometry + mottled texture reads as real reef rock
@@ -5095,14 +5125,21 @@ function startTank(){
     var m=new THREE.Mesh(bg, envMat('brain', {color:b[2], roughness:0.85, emissive:0xffffff, emissiveIntensity:0.08}, 0.85, true));
     m.scale.y=0.55; m.position.set(b[0],0.18,b[1]); m.castShadow=m.receiveShadow=true; scene.add(m);
   });
-  var anemones=[];
+  var anemones=[]; var anemoneTents=[];
   function anemone(x,z,color){
     var g=new THREE.Group();
     var base=new THREE.Mesh(new THREE.CylinderGeometry(0.32,0.45,0.35,10), new THREE.MeshStandardMaterial({color:0xc98aa4, roughness:0.7}));
     base.position.y=0.17; g.add(base);
     var tentMat=new THREE.MeshStandardMaterial({color:color, emissive:color, emissiveIntensity:0.08, roughness:0.5});
-    for(var i=0;i<26;i++){ var t=new THREE.Mesh(new THREE.ConeGeometry(0.05,rand(0.5,0.85),6), tentMat);
-      var a=(i/26)*Math.PI*2, r=rand(0.05,0.28); t.position.set(Math.cos(a)*r, 0.6, Math.sin(a)*r); t.rotation.set(rand(-0.35,0.35),0,rand(-0.35,0.35)); g.add(t); }
+    for(var i=0;i<26;i++){ var th=rand(0.5,0.85);
+      // pivot at the tentacle's root (geometry lifted by half its height)
+      // so the sway in the animation loop waves it from the base, not the middle
+      var tgeo=new THREE.ConeGeometry(0.05,th,6); tgeo.translate(0, th/2, 0);
+      var t=new THREE.Mesh(tgeo, tentMat);
+      var a=(i/26)*Math.PI*2, r=rand(0.05,0.28); t.position.set(Math.cos(a)*r, 0.34, Math.sin(a)*r);
+      t.rotation.set(rand(-0.35,0.35),0,rand(-0.35,0.35)); g.add(t);
+      anemoneTents.push({m:t, bx:t.rotation.x, bz:t.rotation.z, phase:rand(0,6.28)});
+    }
     g.position.set(x,0,z); scene.add(g); anemones.push(g); return g;
   }
   anemone(-13.1,4.8,0xf2a7d8); anemone(1.6,-1.9,0x8fd694); anemone(15.9,0.7,0xffd76a); anemone(-6.6,-3.6,0xf2a7d8);
@@ -5632,12 +5669,36 @@ function startTank(){
     // fish itself, never the keyed background, so no pale rim and no
     // carved-away gaps. alphaTest stays on as an edge guard, and DoubleSide
     // so a grazing rim never shows a see-through slit.
-    var mat=new THREE.MeshStandardMaterial({map:sp.tex, bumpMap:sp.tex, bumpScale:0.05, roughness:0.42, metalness:0.05, emissive:0xffffff, emissiveMap:sp.tex, emissiveIntensity:0.16, alphaTest:0.45, side:THREE.DoubleSide});
+    // wet-look skin: a physical material with a clearcoat layer over the
+    // photograph gives the slick, just-out-of-water gloss real fish have,
+    // and a whisper of iridescence lets the flanks shimmer as they turn
+    var mat=new THREE.MeshPhysicalMaterial({map:sp.tex, bumpMap:sp.tex, bumpScale:0.04, roughness:0.38, metalness:0.05, clearcoat:0.55, clearcoatRoughness:0.38, iridescence:0.14, iridescenceIOR:1.28, envMapIntensity:0.55, emissive:0xffffff, emissiveMap:sp.tex, emissiveIntensity:0.13, alphaTest:0.45, side:THREE.DoubleSide});
     var body=new THREE.Mesh(bgeo, mat);
     body.castShadow=true; bodyG.add(body);
 
-    var finMat=new THREE.MeshStandardMaterial({map:sp.finTex, side:THREE.DoubleSide, transparent:true, alphaTest:0.04, depthWrite:false, roughness:0.55, metalness:0.0});
-    var tailMat=new THREE.MeshStandardMaterial({map:sp.tailTex, side:THREE.DoubleSide, transparent:true, alphaTest:0.04, depthWrite:false, roughness:0.55, metalness:0.0});
+    // glossy 3D eyes: the skin wraps a painted eye around the head, but a
+    // real eye is a wet, bulging bead — a dark sphere with one hard
+    // highlight on each side sells the whole fish up close. The head
+    // barely bends (bend weight is ~0 ahead of z=0.30), so the eyes ride
+    // the body group without drifting off the painted socket.
+    (function(){
+      var ez=0.55, pr=sp.sample(ez), hw=pr[0], hh=pr[1];
+      var eyeR=Math.max(0.026, Math.min(0.07, hh*0.19));
+      var eyeMat=new THREE.MeshPhysicalMaterial({color:0x14110a, roughness:0.06, metalness:0.15, clearcoat:1.0, clearcoatRoughness:0.08, envMapIntensity:1.5});
+      var hiMat=new THREE.MeshBasicMaterial({color:0xffffff});
+      var eyeGeo=new THREE.SphereGeometry(eyeR, 16, 12);
+      var hiGeo=new THREE.SphereGeometry(eyeR*0.30, 8, 6);
+      [-1,1].forEach(function(side){
+        var eg=new THREE.Group();
+        eg.position.set(side*hw*0.88, hh*0.30, ez);
+        var eye=new THREE.Mesh(eyeGeo, eyeMat); eye.scale.set(0.62,1,1); eg.add(eye);
+        var hi=new THREE.Mesh(hiGeo, hiMat); hi.position.set(side*eyeR*0.30, eyeR*0.44, eyeR*0.54); eg.add(hi);
+        bodyG.add(eg);
+      });
+    })();
+
+    var finMat=new THREE.MeshStandardMaterial({map:sp.finTex, side:THREE.DoubleSide, transparent:true, alphaTest:0.04, depthWrite:false, roughness:0.5, metalness:0.0, emissive:0xffffff, emissiveMap:sp.finTex, emissiveIntensity:0.10, envMapIntensity:0.35});
+    var tailMat=new THREE.MeshStandardMaterial({map:sp.tailTex, side:THREE.DoubleSide, transparent:true, alphaTest:0.04, depthWrite:false, roughness:0.5, metalness:0.0, emissive:0xffffff, emissiveMap:sp.tailTex, emissiveIntensity:0.10, envMapIntensity:0.35});
 
     function rootTop(z){ return sp.sample(z)[1]*0.78; }
     function rootBot(z){ return -sp.sample(z)[1]*0.78; }
@@ -5672,18 +5733,18 @@ function startTank(){
     group.scale.setScalar(sp.size);
     // stratified start: each new fish takes the next cell of a 10-wide x 4-deep
     // floor grid (four height layers rotate per lap), so the school opens spread
-    // across the whole tank — edge to edge, surface to sand — instead of
-    // clumping wherever randomness drops it
+    // across the whole swim volume — wider than the frame on every side,
+    // surface to sand — instead of clumping wherever randomness drops it
     var cell=spawnCell++;
     var ccx=cell%10, ccz=Math.floor(cell/10)%4, ccy=Math.floor(cell/40)%4;
-    group.position.set(-16.6+(ccx+0.5)*3.32+rand(-1.2,1.2), 1.0+ccy*2.1+rand(-0.5,0.5), -5.4+(ccz+0.5)*2.7+rand(-0.9,0.9));
+    group.position.set(-25+(ccx+0.5)*5.0+rand(-1.8,1.8), 0.7+ccy*2.6+rand(-0.5,0.5), -8+(ccz+0.5)*4.0+rand(-1.3,1.3));
     scene.add(group);
 
     return {
       sp:sp, group:group, bodyG:bodyG, tailPivot:tailPivot, finL:finL, finR:finR, bendParts:bendParts,
       vel:new THREE.Vector3(rand(-1,1),0,rand(-1,1)).normalize().multiplyScalar(sp.speed),
       prevVel:new THREE.Vector3(0,0,1),
-      target:new THREE.Vector3(rand(-16,16), rand(0.8,7.6), rand(-5.2,5.2)),
+      target:new THREE.Vector3(rand(-25,25), rand(0.5,8.8), rand(-8,8)),
       phase:rand(0,6.28), wagPh:rand(0,6.28), rowPh:rand(0,6.28), bank:0, retarget:rand(2,7), speed:sp.speed*rand(0.85,1.2)
     };
   }
@@ -5700,7 +5761,7 @@ function startTank(){
 
   /* ---------- bubbles & plankton ---------- */
   var bubbleGroup=new THREE.Group(); scene.add(bubbleGroup);
-  var bubbleMat=new THREE.MeshPhongMaterial({color:0xdff6ff, transparent:true, opacity:0.38, shininess:120, specular:0xffffff});
+  var bubbleMat=new THREE.MeshPhysicalMaterial({color:0xeaf7ff, transparent:true, opacity:0.34, roughness:0.05, metalness:0.0, clearcoat:1.0, clearcoatRoughness:0.05, envMapIntensity:1.6});
   var bubbles=[];
   var emitters=[new THREE.Vector3(9.4,0.5,3.4), new THREE.Vector3(-11.8,0.6,-1.0), new THREE.Vector3(15.0,0.5,-2.8), new THREE.Vector3(-2.4,0.6,-5.4)];
   for(var bi=0; bi<80; bi++){
@@ -5709,7 +5770,7 @@ function startTank(){
     var e=pick(emitters); b.position.set(e.x+rand(-0.3,0.3), rand(0.4,8), e.z+rand(-0.3,0.3));
     bubbleGroup.add(b); bubbles.push({m:b, speed:rand(0.7,1.7), phase:rand(0,6.28), emitter:e, r:r});
   }
-  var plankton;
+  var plankton; var planktonFar;
   (function(){
     var n=340, pos=new Float32Array(n*3);
     for(var i=0;i<n;i++){ pos[i*3]=rand(-21,21); pos[i*3+1]=rand(0.3,8.0); pos[i*3+2]=rand(-7,7); }
@@ -5720,6 +5781,13 @@ function startTank(){
     var sprite=new THREE.CanvasTexture(spriteC);
     plankton=new THREE.Points(geo, new THREE.PointsMaterial({color:0xcfeeff, size:0.11, map:sprite, transparent:true, opacity:0.38, depthWrite:false, sizeAttenuation:true}));
     scene.add(plankton);
+    // a second, fainter veil of motes far behind the school: two depths of
+    // marine snow read as real water volume instead of one flat dust layer
+    var n2=260, pos2=new Float32Array(n2*3);
+    for(var j=0;j<n2;j++){ pos2[j*3]=rand(-27,27); pos2[j*3+1]=rand(0.3,8.6); pos2[j*3+2]=rand(-8.6,-1.5); }
+    var geo2=new THREE.BufferGeometry(); geo2.setAttribute('position', new THREE.BufferAttribute(pos2,3));
+    planktonFar=new THREE.Points(geo2, new THREE.PointsMaterial({color:0xbfe2f5, size:0.07, map:sprite, transparent:true, opacity:0.20, depthWrite:false, sizeAttenuation:true}));
+    scene.add(planktonFar);
   })();
 
   /* ---------- food ---------- */
@@ -5812,8 +5880,12 @@ function startTank(){
     pos.needsUpdate=true; surfGeo.computeVertexNormals();
     causticTex.offset.set((t*0.015)%1, (t*0.009)%1);
     causticTex2.offset.set((-t*0.008)%1, (t*0.012)%1);
-    rays.forEach(function(r,i){ r.material.opacity=(isNight?0.03:0.085)+Math.sin(t*0.4+i*1.7)*0.03; r.position.x+=Math.sin(t*0.12+i)*0.0015; });
-    plankton.rotation.y=t*0.006; plankton.position.y=Math.sin(t*0.25)*0.12;
+    // the light web breathes as the surface above it swells and settles
+    caustics.material.opacity=(isNight?0.045:0.125)+Math.sin(t*0.6)*0.018;
+    caustics2.material.opacity=(isNight?0.028:0.065)+Math.sin(t*0.43+1.3)*0.012;
+    rays.forEach(function(r,i){ r.material.opacity=r.userData.o*(isNight?0.35:1)*(0.78+0.30*Math.sin(t*0.4+i*1.7)); r.rotation.z=0.32+Math.sin(t*0.16+i*1.3)*0.035; r.position.x+=Math.sin(t*0.12+i)*0.0015; });
+    plankton.rotation.y=t*0.006; plankton.position.y=Math.sin(t*0.25)*0.12; plankton.position.x=Math.sin(t*0.045)*0.5;
+    if(planktonFar){ planktonFar.rotation.y=-t*0.004; planktonFar.position.y=Math.sin(t*0.19+2.0)*0.15; }
 
     // kelp: whole clump sways + each leaf bends from its base, more toward the tip (updated every 2nd frame)
     plants.forEach(function(p){ p.g.rotation.z=Math.sin(t*0.8+p.phase)*0.04; p.g.rotation.x=Math.cos(t*0.6+p.phase)*0.02; });
@@ -5827,19 +5899,27 @@ function startTank(){
       posA.needsUpdate=true;
     });
     anemones.forEach(function(a,i){ a.rotation.z=Math.sin(t*0.9+i*2)*0.03; a.scale.y=1+Math.sin(t*1.3+i)*0.04; });
+    // every tentacle waves from its root on its own phase — the anemone
+    // stirs in the current instead of pulsing as one rigid crown
+    anemoneTents.forEach(function(T){ T.m.rotation.x=T.bx+Math.sin(t*1.35+T.phase)*0.085; T.m.rotation.z=T.bz+Math.cos(t*1.1+T.phase*1.3)*0.085; });
 
     // bubbles rise + wobble
     if(bubbleGroup.visible){
       bubbles.forEach(function(b){
         b.m.position.y+=b.speed*dt*(isNight?0.8:1);
         b.m.position.x+=Math.sin(t*3+b.phase)*0.0035;
+        // bubbles swell as the pressure drops on the way up, and wobble
+        // like jelly instead of rising as perfect hard beads
+        var bp=(b.m.position.y-0.45)/7.5; bp=bp<0?0:(bp>1?1:bp);
+        var bs=0.82+0.38*bp;
+        b.m.scale.set(bs*(1+0.07*Math.sin(t*6+b.phase)), bs*(1+0.10*Math.sin(t*5.1+b.phase+1.2)), bs*(1+0.07*Math.cos(t*5.6+b.phase)));
         if(b.m.position.y>7.95){ b.m.position.y=0.45; b.m.position.x=b.emitter.x+rand(-0.3,0.3); b.m.position.z=b.emitter.z+rand(-0.3,0.3); }
       });
     }
 
     // food falls; nearest food attracts fish
     for(var fi=foods.length-1; fi>=0; fi--){
-      var fd=foods[fi]; fd.life-=dt; fd.m.position.y-=fd.speed*dt; fd.m.position.x+=Math.sin(t*4+fd.phase)*0.002;
+      var fd=foods[fi]; fd.life-=dt; fd.m.position.y-=fd.speed*dt; fd.m.position.x+=Math.sin(t*4+fd.phase)*0.002; fd.m.rotation.y+=dt*1.4; fd.m.rotation.x+=dt*0.6;
       if(fd.m.position.y<0.25||fd.life<=0){ scene.remove(fd.m); foods.splice(fi,1); }
     }
 
@@ -5857,7 +5937,7 @@ function startTank(){
         // pick the farthest of a few candidate spots: fish keep crossing the
         // tank and settling in different areas instead of hovering in one patch
         var bx=0, by=0, bz=0, bd=-1;
-        for(var ti=0; ti<8; ti++){ var tx=rand(-17.5,17.5), ty=rand(TANK.yMin+0.3, TANK.yMax), tz=rand(TANK.zMin+0.6, TANK.zMax-0.6);
+        for(var ti=0; ti<8; ti++){ var tx=rand(-26,26), ty=rand(TANK.yMin+0.3, TANK.yMax), tz=rand(TANK.zMin+0.5, TANK.zMax-0.5);
           var ddx=tx-f.group.position.x, ddy=ty-f.group.position.y, ddz=tz-f.group.position.z;
           var dd=ddx*ddx+ddy*ddy+ddz*ddz;
           if(dd>bd){ bd=dd; bx=tx; by=ty; bz=tz; } }
@@ -5927,6 +6007,9 @@ function startTank(){
       f.tailPivot.rotation.y=Math.sin(f.wagPh-2.14-0.45)*(0.34+0.26*spdF);
       f.bodyG.rotation.y=Math.sin(f.wagPh-0.25)*0.045;
       f.bodyG.rotation.z=Math.sin(f.wagPh*0.5+f.phase)*0.03;
+      // gill breathing: a barely-there lateral pulse, out of step with the
+      // tail beat, so a resting fish still looks alive up close
+      f.bodyG.scale.x=1+Math.sin(t*2.1+f.phase*2.0)*0.010;
       // pectoral rowing: big slow sweeps when cruising slowly, tucked quiet at speed
       f.rowPh += dt*(5.2-2.4*spdF)*speedMul;
       var rowA=0.62-0.34*spdF;
