@@ -5275,19 +5275,58 @@ function startTank(){
   }
 
   function shapeFin(shape, mat, uvMode, bodyZ0, uvRect){
-    var geo=new THREE.ShapeGeometry(shape, 12);
+    // Fins vanish at glancing angles for two stacked reasons; both are
+    // fixed here. (1) Geometry: a flat ShapeGeometry fin lies in the body's
+    // mid-plane (dorsal / anal / tail) or hangs as a single sheet
+    // (pectoral), so whenever the fish faces the camera, turns away or
+    // banks, that fin is seen exactly edge-on: it projects to a hairline
+    // and vanishes. The outline is therefore extruded ~0.034 deep, centred
+    // on the authored plane — the side view is untouched (the two caps
+    // carry the photograph, same x/y the UV remap below reads) — and the
+    // membrane is given a gentle billow, a sail-like bow peaking mid-fin,
+    // so glancing light always finds a lit, coloured surface instead of a
+    // knife edge. (2) Texture: the fin photograph's own silhouette fills
+    // barely half its frame, so mapping the fin's bounding box straight
+    // onto the whole texture left most of the fin sampling clear water,
+    // which alphaTest then discarded — worst on the dorsal fin, where a
+    // half to three quarters of the membrane (species depending) was
+    // being thrown away even in pure side view, and the rest washed out
+    // toward the water colour wherever the membrane is translucent.
+    // loadPhoto therefore measures, for each fin texture, the rectangle
+    // of solid membrane it actually contains (computeFinRect), and the
+    // remap below stretches the fin across exactly that rect: the whole
+    // fin is skinned, from every angle — the same trick alignBodyUV
+    // played for the bodies. (The tail keeps its hand-measured rect: its
+    // layout already lands on the fin.)
+    var FIN_T=0.034;
+    var geo=new THREE.ExtrudeGeometry(shape, {depth:FIN_T, bevelEnabled:false, curveSegments:12, steps:1});
+    geo.translate(0, 0, -FIN_T/2);
     geo.computeBoundingBox();
     var bb=geo.boundingBox, sx=(bb.max.x-bb.min.x)||1, sy=(bb.max.y-bb.min.y)||1;
     var posA=geo.attributes.position, uvA=geo.attributes.uv;
+    var rect=(mat && mat.map && mat.map.userData) ? mat.map.userData.finRect : null;
     var bw=null, bp=null;
     if(bodyZ0!==null && bodyZ0!==undefined){ bw=[]; bp=[]; }
     for(var i=0;i<posA.count;i++){
-      var x=posA.getX(i), y=posA.getY(i), u, v=(y-bb.min.y)/sy;
-      if(uvMode==='height') u=v, v=(x-bb.min.x)/sx;        // dorsal/anal: gradient runs base→tip (up)
-      else if(uvMode==='tail'){ u=(bb.max.x-x)/sx;         // tail: base→trailing edge…
-        if(uvRect){ u=uvRect[0]+u*(uvRect[2]-uvRect[0]); v=uvRect[1]+v*(uvRect[3]-uvRect[1]); } } // …within the fin's own rect in its texture
-      else u=(x-bb.min.x)/sx;                              // pectoral: base→tip outward
+      var x=posA.getX(i), y=posA.getY(i), u, v=(y-bb.min.y)/sy, bow=0;
+      if(uvMode==='height'){                        // dorsal/anal: u runs root→tip, v along the body
+        var h=v, root=shape.__rootFn, tip=shape.__tipFn;
+        if(root && tip){ var r0=root(x), r1=tip(x); h=(r1!==r0)? (y-r0)/(r1-r0) : 0; h=h<0?0:(h>1?1:h); }
+        var vLong=(x-bb.min.x)/sx;
+        if(rect){ v=rect.v0+vLong*(rect.v1-rect.v0); // the fin's length spans only the rows that carry membrane
+          u=rect.u0+h*(rect.u1-rect.u0); }
+        else { v=vLong; u=(y-bb.min.y)/sy; }
+        bow=0.022*Math.sin(Math.PI*h)*(0.35+0.65*Math.sin(Math.PI*vLong));
+      }
+      else if(uvMode==='tail'){ u=(bb.max.x-x)/sx;  // tail: base→trailing edge…
+        if(uvRect){ u=uvRect[0]+u*(uvRect[2]-uvRect[0]); v=uvRect[1]+v*(uvRect[3]-uvRect[1]); } // …within the fin's own rect in its texture
+        var fx=(bb.max.x-x)/sx, ym=Math.max(Math.abs(bb.min.y), Math.abs(bb.max.y))||1, hy=1-Math.abs(y)/ym;
+        bow=0.02*Math.sin(Math.PI*Math.min(1, fx*1.1))*(0.3+0.7*hy);
+      }
+      else { u=(x-bb.min.x)/sx;                     // pectoral: base→tip outward, same rect remap across its span
+        if(rect){ v=rect.v0+v*(rect.v1-rect.v0); u=rect.u0+u*(rect.u1-rect.u0); } }
       uvA.setXY(i,u,v);
+      if(bow) posA.setZ(i, posA.getZ(i)+bow);
       if(bw){ var bz=bodyZ0+x; bw.push(bendWeight(bz)); bp.push(bendPhase(bz)); }
     }
     if(bw){ geo.userData.base=posA.array.slice(); geo.userData.w=bw; geo.userData.ph=bp; }
@@ -5302,6 +5341,15 @@ function startTank(){
     pts.forEach(function(p){ s.lineTo(p[0], p[1]); });
     s.lineTo(pts[pts.length-1][0], baseY(pts[pts.length-1][0]));
     s.closePath();
+    // shapeFin needs every vertex's root→tip fraction — to stretch the fin
+    // across its texture's opaque band and to bow the membrane — so stash
+    // the root line and a piecewise-linear tip line on the shape itself
+    s.__rootFn=baseY;
+    s.__tipFn=function(z){
+      if(z>=pts[0][0]) return pts[0][1];
+      for(var i=1;i<pts.length;i++){ if(z>=pts[i][0]){ var a=pts[i-1], b=pts[i]; return b[1]+(a[1]-b[1])*(z-b[0])/((a[0]-b[0])||1); } }
+      return pts[pts.length-1][1];
+    };
     return s;
   }
   // Caudal fins are modelled per species, not one strip for all: each entry
@@ -5312,8 +5360,10 @@ function startTank(){
   // own top/bottom rows — so the photograph lands on the geometry base→tip
   // at the fin's natural proportions instead of the whole body-rear strip
   // (peduncle + dorsal/anal ends) being squashed across the fin.
-  // (scalare's own tail cut was a sliver; its fin is read from its body skin,
-  // where the lyre tail is complete — see src.)
+  // (scalare's own tail cut was a sliver; its fin is read from its body skin
+  // — see src — and its rect is the solid patch of that tail: the fin's
+  // outer reaches in the photograph are translucent enough to be discarded
+  // by the same alpha rule that ate the other fins.)
   function tailShape(type, L, hs){
     var s=new THREE.Shape(), b=Math.max(0.04, hs*0.22); // half-height where the fin leaves the peduncle
     s.moveTo(0, b);
@@ -5384,7 +5434,7 @@ function startTank(){
     tetra:{t:'forked', L:0.36, S:0.3, uv:[0.527, 0.285, 0.984, 0.707]},
     trigger:{t:'crescent', L:0.42, S:0.32, uv:[0.279, 0.197, 1.0, 0.754]},
     gourami:{t:'rounded', L:0.36, S:0.31, uv:[0.557, 0.439, 1.0, 0.826]},
-    scalare:{t:'lyre', L:0.42, S:0.25, uv:[0.684, 0.297, 0.967, 0.639], src:'scalare'},
+    scalare:{t:'lyre', L:0.42, S:0.25, uv:[0.68, 0.44, 0.84, 0.60], src:'scalare'},
     blueyellow:{t:'lyre', L:0.34, S:0.32, uv:[0.18, 0.326, 0.93, 0.65]}
   };
 
@@ -5630,12 +5680,70 @@ function startTank(){
       uv.needsUpdate=true;
     }catch(e){ /* alignment is best-effort: unaligned UVs still render as before */ }
   }
+  // Fin textures are crops of the re-created skins, rotated into the fin
+  // UV layout (u = root→tip, v = along the body): the membrane's own
+  // silhouette fills barely half of each frame — the rest is clear water,
+  // a diagonal band, a lone spine — so a fin mapped straight onto the
+  // whole frame mostly samples transparency and gets alpha-discarded:
+  // the vanishing-fin bug. So once a fin skin arrives, search it for the
+  // rectangle that is most completely solid membrane (an integral image
+  // of "alpha > threshold" makes every candidate O(1) to score; coverage
+  // wins first, then area, so a small patch of real fin beats a grand
+  // rect full of holes). shapeFin then stretches the fin across exactly
+  // that rect. The remap is a single affine stretch per texture on
+  // purpose: a fin cap is triangulated from its outline alone, so any
+  // row-varying warp would be interpolated across long triangles into
+  // texels it never measured — an affine map is the strongest warp that
+  // survives barycentric interpolation exactly.
+  function computeFinRect(img){
+    try{
+      if(!img || !img.naturalWidth) return null;
+      var GW=96, GH=96;
+      var cv=document.createElement('canvas'); cv.width=GW; cv.height=GH;
+      var cx=cv.getContext('2d', {willReadFrequently:true});
+      cx.drawImage(img, 0, 0, GW, GH);
+      var data=cx.getImageData(0, 0, GW, GH).data;
+      var TH=115; // same opacity threshold the body alignment uses
+      // summed-area table of solid cells, in uv space (row 0 = v 0 = image bottom)
+      var sat=new Float64Array((GW+1)*(GH+1));
+      for(var gy=0; gy<GH; gy++){
+        var rowSum=0, iy=GH-1-gy; // image row for v-row gy (flipY)
+        for(var gx=0; gx<GW; gx++){
+          if(data[(iy*GW+gx)*4+3]>TH) rowSum++;
+          sat[(gy+1)*(GW+1)+(gx+1)]=sat[gy*(GW+1)+(gx+1)]+rowSum;
+        }
+      }
+      function cov(x0, y0, x1, y1){
+        var area=(x1-x0)*(y1-y0); if(area<=0) return 0;
+        return (sat[y1*(GW+1)+x1]-sat[y0*(GW+1)+x1]-sat[y1*(GW+1)+x0]+sat[y0*(GW+1)+x0])/area;
+      }
+      var bestCov=-1, cand=[];
+      for(var ax=0; ax<=56; ax+=4) for(var bx=ax+8; bx<=GW; bx+=4)
+        for(var ay=0; ay<=48; ay+=4) for(var by=ay+24; by<=GH; by+=4){
+          var c=cov(ax, ay, bx, by);
+          if(c>bestCov) bestCov=c;
+          cand.push(c, (bx-ax)*(by-ay), ax, ay, bx, by);
+        }
+      var best=null;
+      for(var ci=0; ci<cand.length; ci+=6){
+        if(cand[ci]>=bestCov-0.02 && (!best || cand[ci+1]>best[1]))
+          best=[cand[ci], cand[ci+1], cand[ci+2], cand[ci+3], cand[ci+4], cand[ci+5]];
+      }
+      if(!best) return null;
+      var u0=best[2]/GW, v0=best[3]/GH, u1=best[4]/GW, v1=best[5]/GH;
+      var ins=0.015+0.03*(u1-u0); // stay safely inside the keyed edge
+      u0+=ins; u1-=ins;
+      if(u1-u0<0.03 || v1-v0<0.1) return null;
+      return {u0:u0, u1:u1, v0:v0, v1:v1};
+    }catch(e){ return null; }
+  }
   function loadPhoto(sp, prop, url, fallbackColor){
     pendingTex++;
     texLoader.load(url, function(t){
       if(THREE.SRGBColorSpace) t.colorSpace=THREE.SRGBColorSpace;
       t.anisotropy=maxAniso; sp[prop]=t;
       if(prop==='tex') alignBodyUV(sp, t.image);
+      if(prop==='finTex') t.userData.finRect=computeFinRect(t.image);
       texDone();
     }, undefined, function(){
       var c=document.createElement('canvas'); c.width=c.height=4; var g=c.getContext('2d');
@@ -5998,7 +6106,11 @@ function startTank(){
         if(P.axis==='x'){
           for(var vi=0; vi<posA.count; vi++) arr[vi*3]=base[vi*3]+Math.sin(f.wagPh-phA[vi])*amp*wA[vi]+f.turnCurve*wA[vi];
         } else {
-          for(var vj=0; vj<posA.count; vj++) arr[vj*3+2]=-Math.sin(f.wagPh-phA[vj])*amp*wA[vj]-f.turnCurve*wA[vj];
+          // base z carries the fin's extruded thickness (caps at ±FIN_T/2):
+          // the wave has to ride on top of it — overwriting z outright, as
+          // this branch did when fins were flat sheets with z ≡ 0, would
+          // crush the solid back to a plane on the very first frame
+          for(var vj=0; vj<posA.count; vj++) arr[vj*3+2]=base[vj*3+2]-Math.sin(f.wagPh-phA[vj])*amp*wA[vj]-f.turnCurve*wA[vj];
         }
         posA.needsUpdate=true;
         if(P.norm && ((frameNo+fIdx)%5===0)) P.geo.computeVertexNormals();
